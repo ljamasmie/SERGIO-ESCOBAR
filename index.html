@@ -312,7 +312,7 @@ footer{max-width:1440px; margin:40px auto 0; padding:20px 32px; color:var(--text
     <div class="section-head"><h2>Panorama competitivo</h2><span class="sub">Quién más incentiva a los usuarios de Sergio Escobar</span></div>
     <div class="chart-grid">
       <div class="chart-card full"><h3>Ranking de empresas por monto entregado</h3><div class="chart-note">Top 15 empresas · suma de monto (CLP)</div><div class="chart-canvas tall" id="chart-emp-monto"></div></div>
-      <div class="chart-card"><h3>Ranking por usuarios incentivados</h3><div class="chart-note">Top 12 empresas · usuarios únicos</div><div class="chart-canvas" id="chart-emp-users"></div></div>
+      <div class="chart-card"><h3>Ranking por usuarios compartidos</h3><div class="chart-note">Top 12 empresas · usuarios incentivados el mismo año que Sergio Escobar</div><div class="chart-canvas" id="chart-emp-users"></div></div>
       <div class="chart-card"><h3>Participación (%) por empresa</h3><div class="chart-note">Top 8 + resto, sobre monto total</div><div class="chart-canvas" id="chart-emp-share"></div></div>
       <div class="chart-card full"><h3>Evolución anual por empresa</h3><div class="chart-note">Top 6 empresas por inversión total</div><div class="chart-canvas" id="chart-emp-evo"></div></div>
     </div>
@@ -387,6 +387,21 @@ const state = {
 const YEARS_S1 = [...new Set(S1.map(r=>r[1]))].sort();
 const YEARS_S3 = [...new Set(S3.map(r=>r[2]))].sort();
 const YEARS_ALL = [...new Set([...YEARS_S1, ...YEARS_S3])].sort();
+
+// usuario -> Set(years) in which Sergio Escobar incentivized them (used to enforce
+// "same-year" overlap when comparing against other companies, not just "ever both")
+const SERGIO_YEARS_BY_USER = new Map();
+S1.forEach(r=>{
+  const [u, y] = r;
+  if(!SERGIO_YEARS_BY_USER.has(u)) SERGIO_YEARS_BY_USER.set(u, new Set());
+  SERGIO_YEARS_BY_USER.get(u).add(y);
+});
+function isSameYearSharedUser(usuario, yearsWithCompany){
+  const sergioYears = SERGIO_YEARS_BY_USER.get(usuario);
+  if(!sergioYears) return false;
+  for(const y of yearsWithCompany){ if(sergioYears.has(y)) return true; }
+  return false;
+}
 
 /* ============================================================
    POPULATE FILTER DROPDOWNS
@@ -658,16 +673,28 @@ function renderTab2(){
 
   const sergioMap = s1TotalsPerUser(f.year, f.month);
 
-  // company aggregation
-  const compMap = new Map(); // ci -> {monto, users:Set, count}
+  // company aggregation — track the specific years each user was incentivized by
+  // each company, so "usuarios compartidos" can require a genuine same-year match
+  // against Sergio Escobar's own records (not just "both incentivized at some point")
+  const compMap = new Map(); // ci -> {monto, users:Set, userYears:Map(usuario->Set(year)), count, sharedUsers:Set}
   rows.forEach(r=>{
     const [ci, u, y, m, monto] = r;
-    if(!compMap.has(ci)) compMap.set(ci, {monto:0, users:new Set(), count:0});
+    if(!compMap.has(ci)) compMap.set(ci, {monto:0, users:new Set(), userYears:new Map(), count:0});
     const o = compMap.get(ci); o.monto += monto; o.users.add(u); o.count++;
+    if(!o.userYears.has(u)) o.userYears.set(u, new Set());
+    o.userYears.get(u).add(y);
+  });
+  // resolve strict same-year shared users per company
+  compMap.forEach(o=>{
+    o.sharedUsers = new Set();
+    o.userYears.forEach((yearsSet, u)=>{ if(isSameYearSharedUser(u, yearsSet)) o.sharedUsers.add(u); });
   });
 
   const totalMontoOtras = rows.reduce((s,r)=>s+r[4],0);
-  const sharedUsers = new Set(rows.map(r=>r[1]));
+  // "usuarios compartidos" = usuarios who received from Sergio AND from another
+  // company in the SAME calendar year (union across all companies in scope)
+  const sharedUsers = new Set();
+  compMap.forEach(o=>{ o.sharedUsers.forEach(u=>sharedUsers.add(u)); });
   const numEmpresas = compMap.size;
   const topEmpresa = [...compMap.entries()].sort((a,b)=>b[1].monto-a[1].monto)[0];
   let topAvgEmpresa = null, topAvgVal = -1;
@@ -676,7 +703,7 @@ function renderTab2(){
   const kpis = [
     {label:'Empresas que incentivan', value: fmtNum(numEmpresas), sub:'Compiten por los mismos usuarios', icon:'🏢', color:'primary'},
     {label:'Total entregado por terceros', value: fmtCLP(totalMontoOtras), sub:'Suma de monto de otras empresas', icon:'💸', color:'red'},
-    {label:'Usuarios compartidos', value: fmtNum(sharedUsers.size), sub:'También reciben de Sergio Escobar', icon:'🔗', color:'violet'},
+    {label:'Usuarios compartidos', value: fmtNum(sharedUsers.size), sub:'Incentivados por Sergio Escobar en el mismo año', icon:'🔗', color:'violet'},
     {label:'Empresa que más invierte', value: topEmpresa ? COMPANIES[topEmpresa[0]] : '—', sub: topEmpresa ? fmtCLP(topEmpresa[1].monto) : '', icon:'🥇', color:'amber'},
     {label:'Mayor monto promedio/usuario', value: topAvgEmpresa!==null ? COMPANIES[topAvgEmpresa] : '—', sub: topAvgEmpresa!==null ? fmtCLP(topAvgVal)+' por usuario' : '', icon:'📈', color:'teal'},
     {label:'Cargas registradas', value: fmtNum(rows.length), sub:'Transacciones de terceros en el filtro', icon:'📦', color:'primary'},
@@ -684,7 +711,7 @@ function renderTab2(){
   renderKpis('t2-kpis', kpis);
 
   // ranking by monto (top15)
-  const compArr = [...compMap.entries()].map(([ci,o])=>({ci, name:COMPANIES[ci], monto:o.monto, users:o.users.size, count:o.count}));
+  const compArr = [...compMap.entries()].map(([ci,o])=>({ci, name:COMPANIES[ci], monto:o.monto, users:o.users.size, sharedUsers:o.sharedUsers.size, count:o.count}));
   const topByMonto15 = [...compArr].sort((a,b)=>b.monto-a.monto).slice(0,15).reverse();
   getChart('chart-emp-monto').setOption({
     tooltip:{trigger:'axis', axisPointer:{type:'shadow'}, backgroundColor:'#0B1E3D', textStyle:{color:'#fff', fontSize:12}, borderWidth:0, extraCssText:'border-radius:8px;', formatter:p=>`${p[0].name}<br/>${fmtCLP(p[0].value)}`},
@@ -694,14 +721,14 @@ function renderTab2(){
     series:[{type:'bar', data:topByMonto15.map((c,i)=>({value:c.monto, itemStyle:{color:PALETTE[i%PALETTE.length], borderRadius:[0,5,5,0]}})), barMaxWidth:16}]
   }, true);
 
-  // ranking by users top 12
-  const topByUsers12 = [...compArr].sort((a,b)=>b.users-a.users).slice(0,12).reverse();
+  // ranking by users compartidos (mismo año) top 12
+  const topByUsers12 = [...compArr].sort((a,b)=>b.sharedUsers-a.sharedUsers).slice(0,12).reverse();
   getChart('chart-emp-users').setOption({
-    tooltip:{trigger:'axis', axisPointer:{type:'shadow'}, backgroundColor:'#0B1E3D', textStyle:{color:'#fff', fontSize:12}, borderWidth:0, extraCssText:'border-radius:8px;', formatter:p=>`${p[0].name}<br/>${p[0].value} usuarios`},
+    tooltip:{trigger:'axis', axisPointer:{type:'shadow'}, backgroundColor:'#0B1E3D', textStyle:{color:'#fff', fontSize:12}, borderWidth:0, extraCssText:'border-radius:8px;', formatter:p=>`${p[0].name}<br/>${p[0].value} usuarios compartidos`},
     grid:{left:'1%', right:'8%', bottom:'3%', top:8, containLabel:true},
     xAxis:{type:'value', axisLabel:{fontSize:10, color:'#8B96AD'}, splitLine:{lineStyle:{color:'#EEF1F6'}}},
     yAxis:{type:'category', data:topByUsers12.map(c=>c.name), axisLabel:{fontSize:10, color:'#16233F', width:150, overflow:'truncate'}},
-    series:[{type:'bar', data:topByUsers12.map(c=>c.users), itemStyle:{color:'#0EA394', borderRadius:[0,5,5,0]}, barMaxWidth:14}]
+    series:[{type:'bar', data:topByUsers12.map(c=>c.sharedUsers), itemStyle:{color:'#0EA394', borderRadius:[0,5,5,0]}, barMaxWidth:14}]
   }, true);
 
   // share donut top8 + otros
@@ -753,7 +780,7 @@ function renderFidelityMatrix(compMap, sergioMap){
   fidData = [];
   compMap.forEach((o,ci)=>{
     let montoSergio = 0;
-    o.users.forEach(u=>{ montoSergio += (sergioMap.get(u)||0); });
+    o.sharedUsers.forEach(u=>{ montoSergio += (sergioMap.get(u)||0); });
     const montoOtra = o.monto;
     const diff = montoSergio - montoOtra;
     const ratio = montoOtra / Math.max(montoSergio,1);
@@ -762,7 +789,7 @@ function renderFidelityMatrix(compMap, sergioMap){
     else if(ratio>=1.15){ riesgo='Alto'; }
     else if(ratio<=0.85){ riesgo='Bajo'; }
     else { riesgo='Medio'; }
-    fidData.push({ empresa:COMPANIES[ci], usuarios:o.users.size, montoSergio, montoOtra, diff, riesgo, ratio });
+    fidData.push({ empresa:COMPANIES[ci], usuarios:o.sharedUsers.size, montoSergio, montoOtra, diff, riesgo, ratio });
   });
   sortAndRenderFid();
 }
@@ -812,12 +839,14 @@ function renderT2Insights(rows, compMap, sergioMap, sharedUsers){
 
   const items = [];
 
-  // most competing companies (by shared users)
-  const compArr = [...compMap.entries()].map(([ci,o])=>({ci, name:COMPANIES[ci], users:o.users.size, monto:o.monto}));
-  const topCompete = [...compArr].sort((a,b)=>b.users-a.users).slice(0,3);
-  items.push({n:'1', html:`Las empresas que más compiten por los mismos usuarios son <b>${topCompete.map(c=>c.name).join(', ')}</b>, con ${topCompete.map(c=>fmtNum(c.users)).join(', ')} usuarios compartidos respectivamente.`});
+  // most competing companies (by strict same-year shared users)
+  const compArr = [...compMap.entries()].map(([ci,o])=>({ci, name:COMPANIES[ci], users:o.sharedUsers.size, monto:o.monto}));
+  const topCompete = [...compArr].sort((a,b)=>b.users-a.users).slice(0,3).filter(c=>c.users>0);
+  if(topCompete.length){
+    items.push({n:'1', html:`Las empresas que más compiten por los mismos usuarios (mismo año) son <b>${topCompete.map(c=>c.name).join(', ')}</b>, con ${topCompete.map(c=>fmtNum(c.users)).join(', ')} usuarios compartidos respectivamente.`});
+  }
 
-  // % of Sergio's users also incentivized elsewhere
+  // % of Sergio's users also incentivized elsewhere in the SAME year
   const sergioActiveUsers = new Set(S1.filter(r=>{
     if(state.t2.year!=='all' && r[1]!==state.t2.year) return false;
     if(state.t2.month!=='all' && r[2]!==state.t2.month) return false;
@@ -825,28 +854,28 @@ function renderT2Insights(rows, compMap, sergioMap, sharedUsers){
   }).map(r=>r[0]));
   const overlapCount = [...sergioActiveUsers].filter(u=>sharedUsers.has(u)).length;
   const pctOverlap = sergioActiveUsers.size ? (overlapCount/sergioActiveUsers.size*100) : 0;
-  items.push({n:'2', html:`<b>${fmtPct(pctOverlap)}</b> de los usuarios activos de Sergio Escobar en este período también reciben incentivos de otras empresas (${fmtNum(overlapCount)} de ${fmtNum(sergioActiveUsers.size)}).`});
+  items.push({n:'2', html:`<b>${fmtPct(pctOverlap)}</b> de los usuarios activos de Sergio Escobar en este período también reciben incentivos de otra empresa en el mismo año (${fmtNum(overlapCount)} de ${fmtNum(sergioActiveUsers.size)}).`});
 
   // highest overlap company
   const topOverlap = [...compArr].sort((a,b)=>b.users-a.users)[0];
-  if(topOverlap) items.push({n:'3', html:`<b>${topOverlap.name}</b> es la empresa con mayor nivel de solapamiento: comparte ${fmtNum(topOverlap.users)} usuarios con Sergio Escobar y les ha entregado ${fmtCLP(topOverlap.monto)}.`});
+  if(topOverlap && topOverlap.users>0) items.push({n:'3', html:`<b>${topOverlap.name}</b> es la empresa con mayor nivel de solapamiento real: comparte ${fmtNum(topOverlap.users)} usuarios con Sergio Escobar en el mismo año y les ha entregado ${fmtCLP(topOverlap.monto)} en total.`});
 
   // exclusive users
   const exclusiveCount = sergioActiveUsers.size - overlapCount;
-  items.push({n:'4', html:`Sergio Escobar mantiene <b>${fmtNum(exclusiveCount)} usuarios exclusivos</b> que no reciben incentivos de ninguna otra empresa registrada en el período.`});
+  items.push({n:'4', html:`Sergio Escobar mantiene <b>${fmtNum(exclusiveCount)} usuarios exclusivos</b> que no reciben incentivos de ninguna otra empresa en el mismo período/año.`});
 
-  // users receiving from N companies
+  // users receiving from N companies in the same year as Sergio
   const userCompanyCount = new Map();
-  rows.forEach(r=>{ const u=r[1]; if(!userCompanyCount.has(u)) userCompanyCount.set(u, new Set()); userCompanyCount.get(u).add(r[0]); });
+  compMap.forEach((o,ci)=>{ o.sharedUsers.forEach(u=>{ if(!userCompanyCount.has(u)) userCompanyCount.set(u, new Set()); userCompanyCount.get(u).add(ci); }); });
   const dist = {1:0,2:0,3:0,'4+':0};
   userCompanyCount.forEach(set=>{ const n=set.size; if(n===1) dist[1]++; else if(n===2) dist[2]++; else if(n===3) dist[3]++; else dist['4+']++; });
-  items.push({n:'5', html:`Entre los usuarios compartidos: <b>${fmtNum(dist[1])}</b> reciben de 1 empresa adicional, <b>${fmtNum(dist[2])}</b> de 2, <b>${fmtNum(dist[3])}</b> de 3 y <b>${fmtNum(dist['4+'])}</b> de 4 o más empresas distintas.`});
+  items.push({n:'5', html:`Entre los usuarios compartidos (mismo año): <b>${fmtNum(dist[1])}</b> reciben de 1 empresa adicional, <b>${fmtNum(dist[2])}</b> de 2, <b>${fmtNum(dist[3])}</b> de 3 y <b>${fmtNum(dist['4+'])}</b> de 4 o más empresas distintas.`});
 
-  // companies outspending Sergio on shared users
+  // companies outspending Sergio on genuinely shared (same-year) users
   let outspendCount = 0, outspendExamples = [];
   compMap.forEach((o,ci)=>{
     let montoSergio = 0;
-    o.users.forEach(u=>{ montoSergio += (sergioMap.get(u)||0); });
+    o.sharedUsers.forEach(u=>{ montoSergio += (sergioMap.get(u)||0); });
     if(o.monto > montoSergio){ outspendCount++; if(outspendExamples.length<3) outspendExamples.push(COMPANIES[ci]); }
   });
   items.push({n:'6', html:`<b>${fmtNum(outspendCount)} empresas</b> están invirtiendo más que Sergio Escobar sobre los mismos usuarios compartidos${outspendExamples.length ? ', entre ellas '+outspendExamples.join(', ') : ''}.`});
